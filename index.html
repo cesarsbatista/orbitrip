@@ -655,7 +655,7 @@ input,select,textarea{color:var(--orbi-graphite-text)!important}
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script></head>
 <body>
 <div class="shell"><aside class="sidebar"><div class="brand">ORBITRIP</div><nav class="nav"><button data-route="home" class="active">◫ &nbsp; Minhas viagens</button><button data-route="archived">▤ &nbsp; Arquivadas</button><button data-route="data">↥ &nbsp; Dados e backup</button><button data-route="account">◎ &nbsp; Conta e compartilhamento</button></nav><div class="sidefoot">Planeje cada etapa.<br>Revise seus custos.<br>Guarde suas histórias.<br><br>ORBITRIP V3.5.1 · Mapas gratuitos</div></aside><main class="main" id="app"></main></div><nav class="orbit-bottom" aria-label="Navegação principal"><button data-mobile="home"><span class="icon">⌂</span>Início</button><button data-mobile="route"><span class="icon">▤</span>Roteiro</button><button data-mobile="map"><span class="icon">⌾</span>Mapa</button><button data-mobile="budget"><span class="icon">◈</span>Gastos</button><button data-mobile="more"><span class="icon">☷</span>Mais</button></nav><div id="modal-root"></div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script><script src="./config.js"></script><script src="./cloud.js?v=sync-recovery-20261119"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script><script src="./config.js"></script><script src="./cloud.js?v=sync-audit-20261208"></script>
 <script>
 (()=>{
 "use strict";
@@ -1702,7 +1702,7 @@ async function cloudRetryPending(){
   /* Antes de consultar o servidor, preservar modificações ainda na memória. */
   if(pending||cloudError){
    const cache=cloudSaved.size&&db.trips.some(t=>cloudSaved.get(t.id)!==JSON.stringify(t));
-   if(cache&&!pending)cloudSaveSnapshot();
+   if(cache&&!pending&&!cloudSaveSnapshot()){render();return}
   }
   await cloudLoad();
   if(localStorage.getItem(cloudPendingKey()))await cloudResumeDraft();
@@ -1750,7 +1750,7 @@ async function recoverCloudDraftAsCopy(){
 }
 async function reloadCloudManually(){
  if(cloudWrites)return alert("Sincronização em andamento.");
- if(cloudError&&!confirm("Recarregar a nuvem descarta as alterações locais não sincronizadas. Exporte o rascunho antes. Continuar?"))return;
+ if((cloudError||localStorage.getItem(cloudPendingKey()))&&!confirm("Recarregar a nuvem descarta as alterações locais não sincronizadas. Exporte o rascunho antes. Continuar?"))return;
  try{cloudError="";cloudClearSnapshot();await cloudLoad();cloudRemoteHint=false;render()}
  catch(e){cloudError=e.message;render()}
 }
@@ -1758,6 +1758,11 @@ window.addEventListener("online",()=>{
  if(!cloudUser||cloudBypass)return;
  cloudClearRetry();
  (cloudActive?cloudRetryPending():activateCloud(cloudUser)).catch(()=>{});
+});
+window.addEventListener("pageshow",e=>{
+ if(!e.persisted||!cloudActive||cloudWrites)return;
+ if(cloudError||localStorage.getItem(cloudPendingKey()))cloudRetryPending();
+ else queueCloudRefresh();
 });
 document.addEventListener("visibilitychange",()=>{
  if(document.hidden||!cloudActive||cloudWrites)return;
