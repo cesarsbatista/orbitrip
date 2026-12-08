@@ -1366,58 +1366,77 @@ function cloudRecoveryId(originalId){
 }
 /* Chamado após ler a nuvem, antes de permitir novo uso. Prioriza salvar
    tudo o que existe no rascunho. Se não houver união segura, cria cópia. */
+/* Recupera o último trabalho do navegador usando um merge de três versões
+   quando a base sincronizada está disponível; evita cópias de snapshots antigos. */
 async function cloudResumeDraft(){
  if(!cloudActive||!cloudUser||cloudWrites)return false;
  const raw=localStorage.getItem(cloudPendingKey());
  if(!raw)return false;
- let draft;
+ let draft,base=null;
  try{draft=JSON.parse(raw)}catch{
-  cloudError="O rascunho local precisa ser exportado em Conta antes de prosseguir.";
-  return false;
+  cloudError="O rascunho local precisa ser exportado em Conta antes de prosseguir.";return false;
  }
+ try{base=JSON.parse(localStorage.getItem(cloudBaseKey())||"null")}catch{}
  if(!draft||!Array.isArray(draft.trips)){
-  cloudError="O rascunho local não pôde ser reconhecido. Preserve uma cópia em Conta.";
-  return false;
+  cloudError="O rascunho local não pôde ser reconhecido. Preserve uma cópia em Conta.";return false;
  }
- const remoteMap=new Map(db.trips.map(t=>[t.id,t])),additions=[];
+ const remoteMap=new Map(db.trips.map(t=>[t.id,t]));
+ const staged=[],localIds=new Set();
  for(const item of draft.trips){
-  if(!item||typeof item.id!=="string"||!Array.isArray(item.events)||!Array.isArray(item.expenses)||!Array.isArray(item.shopping)||!Array.isArray(item.scenarios)){
-   cloudError="O rascunho precisa ser recuperado manualmente pela área Conta.";
-   return false;
+  if(!item||typeof item.id!=="string"||!Array.isArray(item.events)
+    ||!Array.isArray(item.expenses)||!Array.isArray(item.shopping)||!Array.isArray(item.scenarios)){
+   cloudError="O rascunho precisa ser recuperado manualmente pela área Conta.";return false;
   }
+  localIds.add(item.id);
   const remote=remoteMap.get(item.id);
-  if(!remote){additions.push(cloudCopy(item));continue}
+  if(!remote){
+   /* Viagem excluída remotamente: não recriar uma viagem que já existia na base. */
+   if(base&&Object.prototype.hasOwnProperty.call(base,item.id)){
+    if(cloudEqual(base[item.id],item))continue;
+    const copy=cloudCopy(item);copy.id=cloudRecoveryId(item.id);
+    copy.title=String(item.title||"Viagem")+" (recuperada)";
+    staged.push(copy);
+   }else staged.push(cloudCopy(item));
+   continue;
+  }
   if(cloudEqual(remote,item))continue;
-  const combined=cloudMergeAdditions(remote,item);
+  let combined=base&&Object.prototype.hasOwnProperty.call(base,item.id)?
+    cloudMergeValue(base[item.id],item,remote):ORBI_MERGE_CONFLICT;
+  if(combined===ORBI_MERGE_CONFLICT)combined=cloudMergeAdditions(remote,item);
   if(combined!==ORBI_MERGE_CONFLICT){
-   remoteMap.set(item.id,combined);
-  }else{
-   const copy=cloudCopy(item);
-   copy.id=cloudRecoveryId(item.id);
-   copy.title=String(item.title||"Viagem")+" (recuperada)";
-   if(remoteMap.has(copy.id)&&!cloudEqual(remoteMap.get(copy.id),copy)){
-    cloudError="Há uma cópia de recuperação diferente. Exporte o rascunho em Conta.";
-    return false;
-   }
-   additions.push(copy);
+   remoteMap.set(item.id,combined);continue;
+  }
+  /* Rascunho antigo contido integralmente na versão remota: nada a recuperar. */
+  const superseded=cloudMergeAdditions(item,remote);
+  if(superseded!==ORBI_MERGE_CONFLICT&&cloudEqual(superseded,remote))continue;
+  const copy=cloudCopy(item);copy.id=cloudRecoveryId(item.id);
+  copy.title=String(item.title||"Viagem")+" (recuperada)";
+  staged.push(copy);
+ }
+ if(base){
+  for(const id of Object.keys(base)){
+   if(localIds.has(id)||!remoteMap.has(id))continue;
+   if(cloudRoles[id]!=="owner")continue;
+   /* Exclusão local só é repetida se ninguém alterou a viagem remota. */
+   if(cloudEqual(remoteMap.get(id),base[id]))remoteMap.delete(id);
+   else{cloudError="Uma viagem excluída localmente foi alterada na nuvem. Revise em Conta antes de excluir.";return false}
   }
  }
- const ids=new Set(remoteMap.keys());
- for(const t of additions){
-  if(ids.has(t.id)){
-   if(!cloudEqual(remoteMap.get(t.id),t)){
-    cloudError="Há um rascunho de recuperação com identificação duplicada. Exporte em Conta.";
+ for(const item of staged){
+  if(remoteMap.has(item.id)){
+   if(!cloudEqual(remoteMap.get(item.id),item)){
+    cloudError="A cópia recuperada mudou na nuvem. Exporte o rascunho e revise antes de continuar.";
     return false;
    }
    continue;
   }
-  ids.add(t.id);remoteMap.set(t.id,t);
+  remoteMap.set(item.id,item);
  }
- const before=new Map(db.trips.map(t=>[t.id,cloudStable(t)]));
- const changed=[...remoteMap.values()].some(t=>before.get(t.id)!==cloudStable(t));
+ const originalMap=new Map(db.trips.map(t=>[t.id,cloudStable(t)]));
+ const changed=remoteMap.size!==originalMap.size||
+   [...remoteMap].some(([id,t])=>originalMap.get(id)!==cloudStable(t));
  if(!changed){
-  localStorage.removeItem(cloudPendingKey());cloudError="";
-  return true;
+  cloudClearSnapshot();cloudError="";cloudWriteCache();return true;
  }
  db={...db,trips:[...remoteMap.values()]};
  cloudError="";cloudRemoteHint=false;
