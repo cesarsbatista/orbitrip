@@ -668,6 +668,7 @@ let db=parse(),route="home",tripId=null,tab="route",scenarioId=null;
 const cloudApi=window.OrbitripCloud,cloudEnabled=Boolean(cloudApi?.configured);let cloudBypass=window.sessionStorage.getItem('orbitrip-local-mode')==='1';
 let welcomeVisible=true;
 let cloudActive=false,cloudLoading=cloudEnabled,cloudUser=null,cloudRoles={},cloudRevisions=new Map(),cloudSaved=new Map(),cloudJobs=Promise.resolve(),cloudWrites=0,cloudError="",cloudRemoteHint=false,cloudRemoteTimer=null,cloudAuthError="",cloudEmail="",cloudInfo="";
+let cloudRetryTimer=null,cloudRetryDelay=3000,cloudRetryRunning=false;
 const save=()=>cloudActive?queueCloudSave():localStorage.setItem(KEY,JSON.stringify(db));
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=(n,c="BRL")=>{try{return new Intl.NumberFormat("pt-BR",{style:"currency",currency:c}).format(Number(n)||0)}catch{return fmt(n,"BRL")}};
@@ -1424,6 +1425,69 @@ async function cloudResumeDraft(){
  return !cloudError;
 }
 function cloudPendingKey(){return "orbitrip-unsynced-"+(cloudUser?.id||"unknown")}
+function cloudBaseKey(){return "orbitrip-sync-base-"+(cloudUser?.id||"unknown")}
+function cloudCacheKey(){return "orbitrip-cache-"+(cloudUser?.id||"unknown")}
+function cloudSaveSnapshot(){
+ if(!cloudUser)return;
+ try{
+  const key=cloudPendingKey();
+  if(!localStorage.getItem(key)){
+   const bases=Object.fromEntries([...cloudSaved].map(([id,body])=>[id,JSON.parse(body)]));
+   localStorage.setItem(cloudBaseKey(),JSON.stringify(bases));
+  }
+  localStorage.setItem(key,JSON.stringify(db));
+ }catch(err){
+  /* Cache opcional pode consumir cota no Safari; preferir o rascunho. */
+  try{localStorage.removeItem(cloudCacheKey());localStorage.setItem(cloudPendingKey(),JSON.stringify(db))}
+  catch{cloudError="Não foi possível guardar o rascunho neste dispositivo. Exporte os dados em Conta.";return false}
+ }
+ return true;
+}
+function cloudClearSnapshot(){
+ try{localStorage.removeItem(cloudPendingKey());localStorage.removeItem(cloudBaseKey())}catch{}
+}
+function cloudWriteCache(){
+ if(!cloudUser||!cloudActive)return;
+ try{localStorage.setItem(cloudCacheKey(),JSON.stringify({
+  version:2,userId:cloudUser.id,
+  db,roles:cloudRoles,
+  revisions:Object.fromEntries(cloudRevisions),
+  saved:Object.fromEntries([...cloudSaved].map(([id,serialized])=>[id,JSON.parse(serialized)]))
+ }))}catch{/* O rascunho é prioritário; cache offline é opcional. */}
+}
+function cloudLoadCache(){
+ if(!cloudUser)return false;
+ let record;
+ try{record=JSON.parse(localStorage.getItem(cloudCacheKey())||"null")}catch{return false}
+ if(!record||record.version!==2||record.userId!==cloudUser.id
+    ||!Array.isArray(record.db?.trips)||!record.roles||!record.revisions||!record.saved)return false;
+ db=record.db;cloudRoles=record.roles;
+ cloudRevisions=new Map(Object.entries(record.revisions).map(([id,rev])=>[id,Number(rev)]));
+ cloudSaved=new Map(Object.entries(record.saved).map(([id,body])=>[id,JSON.stringify(body)]));
+ cloudActive=true;return true;
+}
+function cloudScheduleRetry(){
+ if(cloudRetryTimer||!cloudUser||cloudBypass||typeof navigator!=="undefined"&&navigator.onLine===false)return;
+ const delay=cloudRetryDelay;
+ cloudRetryTimer=setTimeout(()=>{
+  cloudRetryTimer=null;
+  if(!cloudUser||cloudBypass)return;
+  (cloudActive?cloudRetryPending():activateCloud(cloudUser)).catch(err=>{
+   cloudError=err?.message||"Falha temporária de conexão.";cloudScheduleRetry();render();
+  });
+ },delay);
+ cloudRetryDelay=Math.min(60000,Math.round(cloudRetryDelay*1.8));
+}
+function cloudClearRetry(){
+ clearTimeout(cloudRetryTimer);cloudRetryTimer=null;cloudRetryDelay=3000;
+}
+function cloudIsTemporary(err){
+ const status=Number(err?.status||err?.code);
+ const message=String(err?.message||err).toLowerCase();
+ return typeof navigator!=="undefined"&&navigator.onLine===false||
+  [408,425,429,500,502,503,504].includes(status)||
+  /failed to fetch|networkerror|network error|fetch failed|network request failed|timeout|timed out|service unavailable|temporarily unavailable|project.*paus|connection refused|load failed|gateway|connection closed|socket/i.test(message);
+}
 function queueCloudSave(){
  if(!cloudActive||!cloudUser)return Promise.resolve();
  if(cloudError.startsWith("Foi encontrado")){alert("Exporte o rascunho não sincronizado e recarregue os dados da nuvem antes de continuar.");return Promise.resolve()}
