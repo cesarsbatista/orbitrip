@@ -105,3 +105,45 @@ test('Roteiro tem ações de edição e duplicação sem apagar as existentes',(
  assert.match(main,/function duplicateEvent\(id\)/);
  assert.match(main,/cloudRoles\[t\.id\]==="viewer"/);
 });
+
+function recoverDraft({base=null,local,remote}){
+ const raw={'orbitrip-unsynced-u1':JSON.stringify({version:1,trips:[local]})};
+ if(base)raw['orbitrip-sync-base-u1']=JSON.stringify({t1:base});
+ const localStorage={getItem:k=>raw[k]??null,setItem:(k,v)=>raw[k]=v,removeItem:k=>delete raw[k]};
+ let wrote=0,ids=0;
+ const recovery=main.slice(mergeStart,queueStart);
+ const f=new Function('localStorage','onSave','uid','initial',
+ `let db={version:1,trips:[initial]},cloudUser={id:'u1'},cloudActive=true,cloudBypass=false,
+ cloudRoles={t1:'owner'},cloudRevisions=new Map(),cloudSaved=new Map(),cloudWrites=0,
+ cloudError='',cloudRemoteHint=false,cloudRetryTimer=null,cloudRetryDelay=3000;
+ const queueCloudSave=async()=>{onSave();};
+ ${recovery}
+ return {resume:cloudResumeDraft,state:()=>({db,cloudError})};`)(
+ localStorage,()=>wrote++,()=>`copy-${++ids}`,remote);
+ return f.resume().then(()=>({...f.state(),writes:wrote,storage:raw}));
+}
+test('Rascunho com base conhecida mescla novas etapas sem alterar metadados remotos',async()=>{
+ const base=emptyTrip(),local=copy(base),remote=copy(base);
+ local.events=[{id:'ev1',title:'Hotel'}];remote.title='Rio atualizado';
+ const result=await recoverDraft({base,local,remote});
+ assert.equal(result.db.trips.length,1);
+ assert.equal(result.db.trips[0].events.length,1);
+ assert.equal(result.db.trips[0].title,'Rio atualizado');
+ assert.equal(result.writes,1);
+});
+test('Rascunho antigo contido na nuvem não cria viagem duplicada',async()=>{
+ const remote=emptyTrip(),local=copy(remote);remote.events=[{id:'ev1',title:'Hotel'}];
+ const result=await recoverDraft({local,remote});
+ assert.equal(result.db.trips.length,1);
+ assert.equal(result.db.trips[0].events.length,1);
+ assert.equal(result.writes,0);
+});
+test('Conflito verdadeiro mantém viagem da nuvem e recuperação separada',async()=>{
+ const base=emptyTrip(),local=copy(base),remote=copy(base);
+ local.title='Título do iPhone';remote.title='Título remoto';
+ const result=await recoverDraft({base,local,remote});
+ assert.equal(result.db.trips.length,2);
+ assert.equal(result.db.trips.find(t=>t.id==='t1').title,'Título remoto');
+ assert.match(result.db.trips.find(t=>t.id!=='t1').title,/recuperada/);
+ assert.equal(result.writes,1);
+});
