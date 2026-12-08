@@ -1,3 +1,24 @@
+## Auditoria de acesso e sincronização — 08/12/2026
+
+**Incidente identificado:** o projeto Supabase da ORBITRIP estava com status `INACTIVE` e não aceitava operações de banco nem autenticação. Foi solicitado o restabelecimento em 08/12/2026, e o projeto voltou a `ACTIVE_HEALTHY`. A viagem existente permaneceu na revisão 22, com 53 etapas e 7 despesas.
+
+**Reforços aplicados no aplicativo:**
+
+- Abertura automática na **Home** com sessão válida; login/capa continuam disponíveis sem sessão.
+- Persistência do rascunho local **antes** da tentativa de gravação e captura da versão-base para reconciliação por revisão.
+- Mesclagem de três versões (base, local, nuvem), preservando alterações independentes. Mudanças concorrentes no mesmo campo não são sobrescritas silenciosamente.
+- Eliminação de cópias de recuperação desnecessárias quando a nuvem já contém integralmente os dados do rascunho antigo; criação de cópia somente quando não existe mesclagem segura.
+- Cache local por usuário para leitura e edição temporária após autenticação anterior quando o servidor está indisponível, sujeito ao espaço de armazenamento do iOS. A fila é reenviada quando a conexão volta ou o aplicativo retoma o primeiro plano.
+- As ações **Recarregar nuvem** e **Sair** exigem atenção a rascunhos ainda não sincronizados. Os controles de backup e reconciliação ficam em **Conta**, evitando banners técnicos nas páginas de viagens.
+- Realtime e renovação do estado respeitam operações em andamento e não recarregam dados sobre um rascunho pendente.
+- Nenhum dado de produção foi excluído ou reiniciado; não foi necessário alterar o esquema do banco nem desativar a RLS.
+
+**Validação:** testes reais com transações revertidas de criação de viagem, salvamento por proprietário e editor, permissão de visualizador, consumo de convite e bloqueio de revisão desatualizada. Verificação de RLS, publicação Realtime e saúde do Supabase. Testes automatizados de sintaxe, abertura com/sem sessão, recuperação offline, mesclagem e preservação de rascunho em `tests/sync.test.cjs`, executados no GitHub Actions em toda atualização.
+
+**Limitações de hospedagem:** projetos Supabase Free podem voltar a ser pausados por baixa atividade. A aplicação não controla essa regra do provedor e não é possível garantir disponibilidade contínua do servidor no plano gratuito. Sem login prévio e cache já preparado, uma nova autenticação depende de o servidor estar ativo. Validação de envio de OTP e funcionamento tátil no iPhone físico ainda exige teste com as contas reais; nunca solicitar que o usuário envie códigos de acesso.
+
+**Manutenção:** [Guia de operação, falhas e recuperação](docs/OPERACAO-ACESSO-E-SYNC.md).
+
 ## Correção do Orçamento previsto — 23/11/2026
 
 O indicador **Orçamento previsto** agora considera, por cenário, a soma de valores estimados inseridos nas **etapas do roteiro** e das despesas planejadas na aba **Despesas**, sem contabilizar duas vezes uma etapa e a despesa correspondente. Registros vinculados são reconhecidos por referência explícita, pelo identificador da importação ou por título/data coincidentes no mesmo cenário. A distribuição por categoria e a previsão na Home utilizam o mesmo cálculo.
