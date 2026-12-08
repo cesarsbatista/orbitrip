@@ -1509,9 +1509,16 @@ function cloudIsTemporary(err){
 }
 function queueCloudSave(){
  if(!cloudActive||!cloudUser)return Promise.resolve();
- if(cloudError.startsWith("Foi encontrado")){alert("Exporte o rascunho não sincronizado e recarregue os dados da nuvem antes de continuar.");return Promise.resolve()}
+ if(cloudError.startsWith("Foi encontrado")){
+  cloudError="Existem alterações anteriores aguardando recuperação. Abra Conta para sincronizar.";
+  render();return Promise.resolve();
+ }
+ cloudSaveSnapshot();
+ if(typeof navigator!=="undefined"&&navigator.onLine===false){
+  cloudError="Sem conexão com a internet. As alterações continuam guardadas no dispositivo.";
+  render();return Promise.resolve();
+ }
  cloudWrites++;
- try{localStorage.setItem(cloudPendingKey(),JSON.stringify(db))}catch{}
  cloudJobs=cloudJobs.then(async()=>{
   const currentIds=new Set();
   for(const t of db.trips.slice()){
@@ -1541,11 +1548,12 @@ function queueCloudSave(){
   cloudError="";
  }).catch(err=>{
   cloudError=/CONFLICT_OR_DENIED/.test(String(err?.message))?
-    "Conflito de versões: a nuvem possui uma revisão diferente deste roteiro. Seu rascunho permanece neste dispositivo. Exporte-o ou recupere-o como cópia antes de recarregar.":(err.message||"Não foi possível sincronizar. Confira a conexão.");
+    "Conflito de versões: as alterações estão preservadas, mas precisam ser reconciliadas. Abra Conta para recuperar.":(err.message||"Não foi possível sincronizar. Confira a conexão.");
+  if(cloudIsTemporary(err))cloudScheduleRetry();
  }).finally(()=>{
   cloudWrites=Math.max(0,cloudWrites-1);
   if(!cloudWrites){
-   if(!cloudError){try{localStorage.removeItem(cloudPendingKey())}catch{}}
+   if(!cloudError){cloudClearSnapshot();cloudWriteCache();cloudClearRetry()}
    if(cloudRemoteHint&&!cloudError)queueCloudRefresh();
    else if(cloudError)render();
    else if(!document.getElementById("modal-root")?.firstElementChild&&route==="trip")render();
@@ -1574,8 +1582,10 @@ function queueCloudRefresh(){
  clearTimeout(cloudRemoteTimer);
  cloudRemoteTimer=setTimeout(async()=>{
   if(!cloudActive)return;
-  if(cloudWrites||cloudError||document.querySelector("#modal-root")?.firstElementChild){cloudRemoteHint=true;return}
-  try{await cloudLoad();render()}catch(e){cloudError=e.message;render()}
+  if(cloudWrites||cloudError||localStorage.getItem(cloudPendingKey())
+    ||document.querySelector("#modal-root")?.firstElementChild){cloudRemoteHint=true;return}
+  try{await cloudLoad();cloudClearRetry();render()}
+  catch(e){cloudError=e.message||"Falha ao atualizar.";if(cloudIsTemporary(e))cloudScheduleRetry();render()}
  },1100);
 }
 async function activateCloud(user){
