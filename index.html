@@ -1513,9 +1513,9 @@ function queueCloudSave(){
   cloudError="Existem alterações anteriores aguardando recuperação. Abra Conta para sincronizar.";
   render();return Promise.resolve();
  }
- cloudSaveSnapshot();
+ const draftProtected=cloudSaveSnapshot();
  if(typeof navigator!=="undefined"&&navigator.onLine===false){
-  cloudError="Sem conexão com a internet. As alterações continuam guardadas no dispositivo.";
+  if(draftProtected)cloudError="Sem conexão com a internet. As alterações continuam guardadas no dispositivo.";
   render();return Promise.resolve();
  }
  cloudWrites++;
@@ -1547,7 +1547,9 @@ function queueCloudSave(){
   }
   cloudError="";
  }).catch(err=>{
-  cloudError=/CONFLICT_OR_DENIED/.test(String(err?.message))?
+  cloudError=!draftProtected?
+    "Falha ao sincronizar e espaço insuficiente no dispositivo para salvar o rascunho. Exporte os dados antes de sair.":
+    /CONFLICT_OR_DENIED/.test(String(err?.message))?
     "Conflito de versões: as alterações estão preservadas, mas precisam ser reconciliadas. Abra Conta para recuperar.":(err.message||"Não foi possível sincronizar. Confira a conexão.");
   if(cloudIsTemporary(err))cloudScheduleRetry();
  }).finally(()=>{
