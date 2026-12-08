@@ -1567,8 +1567,10 @@ async function cloudLoad(){
  cloudRevisions=new Map(result.trips.map(r=>[r.id,Number(r.revision)]));
  cloudSaved=new Map(db.trips.map(t=>[t.id,JSON.stringify(t)]));
  cloudActive=true;cloudRemoteHint=false;
+ cloudWriteCache();
  if(route==="trip"&&!db.trips.some(t=>t.id===tripId)){route="home";tripId=null}
  if(localStorage.getItem(cloudPendingKey()))cloudError="Foi encontrado um rascunho local ainda não sincronizado. Exporte-o antes de continuar.";
+ else cloudError="";
 }
 function getInviteCode(){return new URLSearchParams(location.hash.replace(/^#/,"")).get("convite")||""}
 function clearInviteCode(){if(getInviteCode())history.replaceState(null,"",location.pathname+location.search)}
@@ -1589,16 +1591,34 @@ function queueCloudRefresh(){
  },1100);
 }
 async function activateCloud(user){
- /* Após autenticar, o destino padrão é sempre Início / Minhas viagens. */
+ /* Após autenticar, abrir Início e recuperar a sessão remota ou o cache seguro deste usuário. */
  welcomeVisible=false;route="home";tripId=null;tab="route";scenarioId=null;
  cloudUser=user;cloudLoading=true;render();
  try{
-  await acceptLinkInvite();
   await cloudLoad();
+  await acceptLinkInvite();
+  if(cloudInfo?.startsWith("Convite aceito"))await cloudLoad();
   if(localStorage.getItem(cloudPendingKey()))await cloudResumeDraft();
   cloudApi.listen(()=>{cloudRemoteHint=true;queueCloudRefresh()});
- }catch(err){cloudError=err.message||"Erro ao carregar viagens";cloudActive=false;cloudAuthError=cloudError}
- finally{cloudLoading=false;render()}
+  if(!cloudError)cloudClearRetry();else cloudScheduleRetry();
+ }catch(err){
+  cloudAuthError=err?.message||"Erro ao carregar viagens";
+  if(cloudIsTemporary(err)&&cloudLoadCache()){
+   /* Usar cache somente para a conta autenticada que criou estes dados. */
+   try{
+    const draft=JSON.parse(localStorage.getItem(cloudPendingKey())||"null");
+    if(Array.isArray(draft?.trips))db=draft;
+   }catch{}
+   cloudError="Servidor temporariamente indisponível. Exibindo os dados deste dispositivo; alterações serão sincronizadas ao reconectar.";
+   cloudScheduleRetry();
+  }else if(cloudIsTemporary(err)){
+   cloudActive=false;cloudError="Servidor indisponível. O login será retomado automaticamente quando a conexão voltar.";
+   cloudScheduleRetry();
+  }else{
+   cloudActive=false;cloudError=cloudAuthError;
+   if(/sess[aã]o|faça login|jwt|refresh token|invalid.*token/i.test(cloudError))cloudUser=null;
+  }
+ }finally{cloudLoading=false;render()}
 }
 /* No carregamento do site, restaurar uma sessão existente sem exigir clique
    em Começar. Sem sessão, preservar a capa pública como tela inicial. */
@@ -1639,7 +1659,7 @@ async function logoutCloud(){
  if(cloudWrites)return alert("Conclua a sincronização antes de sair.");
  if(cloudError&&!confirm("Existem dados não sincronizados. Faça backup antes de sair. Continuar?"))return;
  try{await cloudApi.signOut()}catch(err){alert(err.message);return}
- cloudApi.stop();cloudActive=false;cloudUser=null;cloudRoles={};cloudEmail="";cloudAuthError="";cloudInfo="";cloudError="";db=parse();route="home";render();
+ cloudClearRetry();cloudApi.stop();cloudActive=false;cloudUser=null;cloudRoles={};cloudEmail="";cloudAuthError="";cloudInfo="";cloudError="";db=parse();route="home";render();
 }
 function shareTrip(){
  const t=trip();if(!cloudActive||!t||cloudRoles[t.id]!=="owner")return alert("Somente o proprietário pode compartilhar.");
@@ -1675,21 +1695,23 @@ function downloadPendingBackup(){
 }
 
 async function cloudRetryPending(){
- if(!cloudActive||cloudWrites)return;
- if(cloudError.startsWith("Foi encontrado")||localStorage.getItem(cloudPendingKey())){
-  const refreshed=await cloudApi.list();
-  const last=db;
-  /* Se existem alterações na memória, preservá-las no rascunho antes de ler a nuvem. */
-  const key=cloudPendingKey();
-  const raw=localStorage.getItem(key);
-  if(!raw){localStorage.setItem(key,JSON.stringify(last))}
-  cloudRoles=refreshed.roles;
-  cloudRevisions=new Map(refreshed.trips.map(t=>[t.id,Number(t.revision)]));
-  cloudSaved=new Map(refreshed.trips.map(t=>[t.id,JSON.stringify({...t.payload,id:t.id})]));
-  db={version:1,trips:refreshed.trips.map(t=>({...t.payload,id:t.id}))};
-  await cloudResumeDraft();render();return;
- }
- cloudError="";await queueCloudSave();render();
+ if(!cloudUser||cloudBypass||cloudWrites||cloudRetryRunning)return;
+ cloudRetryRunning=true;
+ try{
+  const pending=localStorage.getItem(cloudPendingKey());
+  /* Antes de consultar o servidor, preservar modificações ainda na memória. */
+  if(pending||cloudError){
+   const cache=cloudSaved.size&&db.trips.some(t=>cloudSaved.get(t.id)!==JSON.stringify(t));
+   if(cache&&!pending)cloudSaveSnapshot();
+  }
+  await cloudLoad();
+  if(localStorage.getItem(cloudPendingKey()))await cloudResumeDraft();
+  cloudApi.listen(()=>{cloudRemoteHint=true;queueCloudRefresh()});
+  if(!cloudError)cloudClearRetry();
+ }catch(err){
+  cloudError=err?.message||"Falha de sincronização. O rascunho permanece no dispositivo.";
+  if(cloudIsTemporary(err))cloudScheduleRetry();
+ }finally{cloudRetryRunning=false;render()}
 }
 async function recoverCloudDraftAsCopy(){
  if(!cloudActive||!cloudUser||cloudWrites)return alert("Conclua a sincronização atual antes de recuperar o rascunho.");
@@ -1729,9 +1751,19 @@ async function recoverCloudDraftAsCopy(){
 async function reloadCloudManually(){
  if(cloudWrites)return alert("Sincronização em andamento.");
  if(cloudError&&!confirm("Recarregar a nuvem descarta as alterações locais não sincronizadas. Exporte o rascunho antes. Continuar?"))return;
- try{cloudError="";localStorage.removeItem(cloudPendingKey());await cloudLoad();cloudRemoteHint=false;render()}
+ try{cloudError="";cloudClearSnapshot();await cloudLoad();cloudRemoteHint=false;render()}
  catch(e){cloudError=e.message;render()}
 }
+window.addEventListener("online",()=>{
+ if(!cloudUser||cloudBypass)return;
+ cloudClearRetry();
+ (cloudActive?cloudRetryPending():activateCloud(cloudUser)).catch(()=>{});
+});
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden||!cloudActive||cloudWrites)return;
+ if(cloudError||localStorage.getItem(cloudPendingKey()))cloudRetryPending();
+ else queueCloudRefresh();
+});
 document.addEventListener("focusin",e=>{if(e.target.matches?.("input,textarea,select,[contenteditable]"))document.body.classList.add("v351-input-active")});
 document.addEventListener("focusout",()=>{setTimeout(()=>{document.body.classList.toggle("v351-input-active",!!document.activeElement?.matches?.("input,textarea,select,[contenteditable]"))},0)});
 document.addEventListener("keydown",e=>{
